@@ -32,6 +32,17 @@ def top_level_defs(src: str) -> dict[str, str]:
     return out
 
 
+def route_always_end(block: str) -> bool:
+    """code 블록의 마지막 route 정의가 END만 돌려주는지 (AST로만 읽고 실행하지 않는다). route가 없거나 문법 오류면 False."""
+    try:
+        body = ast.parse(block).body
+    except SyntaxError:
+        return False
+    fn = next((n for n in reversed(body) if isinstance(n, ast.FunctionDef) and n.name == "route"), None)
+    rets = [n for n in ast.walk(fn) if isinstance(n, ast.Return)] if fn else []
+    return bool(rets) and all(isinstance(r.value, ast.Name) and r.value.id == "END" for r in rets)
+
+
 def changed_parts(old: str, new: str) -> list[str]:
     """두 블록에서 달라진 최상위 정의 이름. 이름이 없는 문장(식, import 등)은 'other statement'로 묶는다."""
     try:
@@ -39,6 +50,8 @@ def changed_parts(old: str, new: str) -> list[str]:
     except SyntaxError:
         return ["(syntax error)"]
     names = {k if k.isidentifier() else "other statement" for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
+    if "SKILLS" in names:   # SKILLS round: review_patch가 붙이는 적용 wrapper는 Improver가 바꾼 부분이 아니다
+        names -= {"_base_build_messages", "build_messages"}
     return sorted(names)
 
 
@@ -56,6 +69,8 @@ def record(ctx) -> None:
     if getattr(ctx, "patch", None) is None:
         return
     entry = {"round": ctx.round, "parent": ctx.parent, "block": ctx.block_name, "parts": changed_parts(ctx.block, ctx.patch.content)}
+    if ctx.block_name == "code":
+        entry["route_end"] = route_always_end(ctx.block)
     if getattr(ctx, "after", None):   # 원인: 이 patch가 깨뜨린 문제의 오류 유형 (질문 원문은 남기지 않는다)
         was = {p["id"]: p["correct"] for p in ctx.before["per_problem"]}
         entry["broken_errors"] = dict(Counter(_kind(p["error"]) for p in ctx.after["per_problem"] if not p["correct"] and was.get(p["id"])))
@@ -98,7 +113,11 @@ def _cause(e: dict, m: dict | None, db_of: dict) -> str:
     if rb in ("guard", "review") and reason.startswith("rejected before evaluation:"):   # loop가 남긴 거부 사유 (Improver의 reason 문장이 아님)
         return reason[len("rejected before evaluation:"):].split(" / ")[0].strip()[:80]
     if e.get("changed") == 0:
-        return "no answer changed: the changed code may not run"   # 맞는 수정이 실행되지 않아 효과 0으로 남는 경우가 있다
+        if m is None or "parts" not in m:
+            return "no answer changed"
+        if m.get("route_end") and set(m["parts"]) <= {"fix", "MAX_ATTEMPTS"}:
+            return "no answer changed: the changed code never runs (route always returns END)"   # 맞는 수정이 실행되지 않아 효과 0으로 남는다
+        return "no answer changed: the change ran but every answer stayed the same"
     errs = (m or {}).get("broken_errors")
     parts = ["broke: " + "; ".join(f"{k} x{n}" for k, n in sorted(errs.items(), key=lambda kv: -kv[1]))] if errs else []
     if rb == "accept" and (why := _kernel_why(e, db_of)):
@@ -125,9 +144,10 @@ def attempts(ctx, k: int, aspect_of=None) -> list[dict]:
 
 
 def ancestors(ctx) -> list[dict]:
-    """지금 parent에 이르기까지 채택된 patch들 (오래된 것부터, 최대 ANCESTORS개). 기록이 없는 commit(v0, champion 복사)에서 멈춘다."""
+    """지금 parent에 이르기까지 거쳐 온 patch들 (오래된 것부터, 최대 ANCESTORS개). 기록이 없는 commit(v0, champion 복사)에서 멈춘다.
+    elite selection은 kernel이 거부한 버전 위에도 쌓으므로, 채택 여부와 관계없이 평가된 버전이면 따라간다."""
     rows = _read(_log(ctx))
-    by_commit = {e["commit"]: e for e in rows if e.get("commit") and e.get("accepted")}
+    by_commit = {e["commit"]: e for e in rows if e.get("commit")}
     mem = {m["round"]: m for m in _read(_memory(ctx))}
     chain, c = [], ctx.parent
     while c in by_commit and len(chain) < ANCESTORS:
@@ -266,9 +286,11 @@ def render_aggregation(ctx) -> str:
 def render(ctx, k: int, aspect_of=None) -> str:
     rows = attempts(ctx, k, aspect_of)
     chain = ancestors(ctx)
-    lines = ["How this version was made (accepted patches, oldest first): "
-             + (" -> ".join(f"r{e.get('round')} {e.get('block')} ({', '.join(e['parts']) if e['parts'] else '?'}, net {e.get('net'):+d})" for e in chain)
-                if chain else "(no record: starting version)")]
+    step = lambda e: (f"r{e.get('round')} {e.get('block')} ({', '.join(e['parts']) if e['parts'] else '?'}, "
+                      f"net {'?' if e.get('net') is None else format(e.get('net'), '+d')}"
+                      + ("" if e.get("accepted") else f", rejected by {e.get('rejected_by') or '?'} but built on") + ")")
+    lines = ["How this version was made (patches it is built on, oldest first): "
+             + (" -> ".join(step(e) for e in chain) if chain else "(no record: starting version)")]
     head = f"Recent attempts on block '{ctx.block_name}'" + (f" ({aspect_of(ctx.round)} part)" if aspect_of else "") + " from this version"
     if not rows:
         return "\n".join(lines + [f"{head}: (none yet)"])
@@ -318,6 +340,8 @@ if __name__ == "__main__":   # python -m methods.branch_memory : 가짜 ctx로 �
     mk = lambda rnd, patch=None, block="code", parent="P": SimpleNamespace(config=cfg, round=rnd, parent=parent, block_name=block, block=old, patch=patch, problems=probs)
     assert changed_parts(old, old + "\n# comment") == [] and changed_parts(old, "def route(s") == ["(syntax error)"]
     assert changed_parts(old, old.replace("return END", 'return "fix"') + "\nimport os") == ["other statement", "route"]
+    assert changed_parts("x = 1", "x = 1\nSKILLS = [1]\n_base_build_messages = 2\ndef build_messages(q):\n    return 1") == ["SKILLS"]   # wrapper는 뺌
+    assert changed_parts("def build_messages(q):\n    return 0", "def build_messages(q):\n    return 1") == ["build_messages"]   # SKILLS 없으면 그대로
     before = {"per_problem": [{"id": "a", "correct": True, "error": None}, {"id": "b", "correct": True, "error": None}, {"id": "c", "correct": False, "error": "result mismatch"}]}
     after = {"per_problem": [{"id": "a", "correct": False, "error": "OperationalError: no such column: T1.x"}, {"id": "b", "correct": False, "error": "result mismatch"},
                              {"id": "c", "correct": False, "error": "result mismatch"}]}
@@ -337,7 +361,19 @@ if __name__ == "__main__":   # python -m methods.branch_memory : 가짜 ctx로 �
     assert "r14 | fix | 0 | 0 / 0 | rejected by accept | no answer changed" in out, out
     assert "r16 | ? | - | - | rejected by guard | identical to the current block" in render(mk(17), 8)
     assert "SECRET" not in render(mk(17), 8)                                               # Improver의 reason 문장은 넣지 않는다
-    assert out.startswith("How this version was made (accepted patches, oldest first): r8 prompt (?, net +4) -> r12 code (?, net +1)"), out
+    assert out.startswith("How this version was made (patches it is built on, oldest first): r8 prompt (?, net +4) -> r12 code (?, net +1)"), out
+    assert "r14 | fix | 0 | 0 / 0 | rejected by accept | no answer changed: the changed code never runs" in out, out   # parent의 route가 늘 END
+    # 거부된 버전 위에 쌓은 계보: V0 -> R1(거부, commit G) -> R4(채택, commit H)
+    d5 = Path(tempfile.mkdtemp())
+    (d5 / "rounds.jsonl").write_text(json.dumps({"round": 1, "parent": "V0", "block": "prompt", "commit": "G", "net": 2, "accepted": False, "rejected_by": "accept"}) + "\n"
+                                     + json.dumps({"round": 4, "parent": "G", "block": "code", "commit": "H", "net": 3, "accepted": True}) + "\n")
+    o5 = render(SimpleNamespace(config={"log": str(d5 / "rounds.jsonl")}, round=5, parent="H", block_name="code"), 5)
+    assert o5.startswith("How this version was made (patches it is built on, oldest first): r1 prompt (?, net +2, rejected by accept but built on) -> r4 code (?, net +3)"), o5
+    # 바뀐 답 0개: route가 이미 fix로 보내는 버전에서 route를 또 고친 경우
+    live = old.replace("return END", 'return "fix"')
+    assert _cause({"changed": 0}, {"parts": ["route"], "route_end": False}, {}) == "no answer changed: the change ran but every answer stayed the same"
+    assert _cause({"changed": 0}, {"parts": ["fix"], "route_end": True}, {}).endswith("never runs (route always returns END)")
+    assert _cause({"changed": 0}, None, {}) == "no answer changed" and not route_always_end(live) and route_always_end(old)
     assert "STAGNATION: none of the last 3 attempts raised validation (they changed: fix)" in out, out   # r13·r16은 바꾼 부분을 모름
     assert "IMPROVED BUT REJECTED: r10 raised validation (net +3, fixed 3, broke 0) but was rejected by accept: " in out, out
     assert "fixes must span 2+ databases (all in music_1). Keep that change" in out, out

@@ -1,16 +1,20 @@
-"""어느 commit에서 이번 round를 시작할지. 7주차: MLEvolve elite selection (arXiv 2606.06473 식 5).
-점수가 있는 버전 중 상위 K개를 1/순위에 비례하는 확률로 뽑는다 (K=3이면 1등 54.5%, 2등 27.3%, 3등 18.2%).
-MLEvolve 코드와 같이 진행률 70% 전에는 K=5이고 같은 branch는 최대 3개, 이후에는 K=3이다.
-UCT와 soft switch(식 3~4)는 옮기지 않았다: MLEvolve 코드의 보상에 점수가 없어 옮길 근거가 약하다 (7주차 발제 노트 4절 ③)."""
+"""어느 commit에서 이번 round를 시작할지. 기본(L0·L1): 최고 점수 commit.
+8주차 사다리 L2 이상: 탐색 일정 하나로 두 주차의 parent 선택을 잇는다 (select_parent는 parent 하나만 돌려주므로 둘을 따로 두면 충돌한다).
+- 진행률 SWITCH 전: W3 DGM open-ended exploration. 점수가 있는 버전 전체에서 sigmoid(λ(정답률 − 상위 3개 평균)) × 1/(1 + 자식 수) 비율로 뽑는다
+  (DGM 부록 C.2, 3주차 hooks/select_parent.py). 자식이 적은 버전·거부된 버전·옆 가지에서도 출발한다.
+- 진행률 SWITCH 후: W7 MLEvolve elite selection (식 5). 상위 ELITE_K개를 1/순위 비율로 뽑는다.
+W7 UCT는 넣지 않는다: W3의 1/(1 + 자식 수)가 '덜 가 본 노드 우대' 역할을 이미 한다."""
 from __future__ import annotations
-import json, random
+import json, math, random
 import yaml
 from loop.archive import Archive
-from methods.branch_memory import branch_of
+from methods import ladder
 
-EARLY_K, LATE_K = 5, 3   # 진행률 SWITCH 전·후의 상위 후보 수
-PER_BRANCH = 3           # 진행률 SWITCH 전에 같은 branch에서 넣을 수 있는 최대 수
-SWITCH = 0.7             # 진행률 = 이 실행까지 쌓인 round 수 / config.yaml rounds
+SWITCH = 0.5          # 진행률 = 이 실행까지 쌓인 round 수 / config.yaml rounds
+LAMBDA = 10.0         # W3 DGM: 점수 차이를 얼마나 크게 반영할지 (DGM 값)
+CENTER_TOP = 3        # W3 DGM: 기준점 = 상위 3개 정답률 평균
+N_PROBLEMS = 100      # validation 문제 수 (archive 점수 = 맞힌 문제 수)
+ELITE_K = 3           # W7 elite: 상위 후보 수
 
 
 def _total_rounds(archive: Archive) -> int:
@@ -22,24 +26,26 @@ def _total_rounds(archive: Archive) -> int:
 
 
 def select_parent(archive: Archive) -> str:
+    if not ladder.on(2):
+        return archive.best or archive.head()
     scores, parents = archive.state["scores"], archive.state["parents"]
     log = archive.state_file.with_name("rounds.jsonl")   # config.yaml log 기본값과 같은 곳
     entries = [json.loads(l) for l in log.read_text().splitlines() if l.strip()] if log.exists() else []
     if not scores:
         return archive.best or archive.head()
     clones = {e["commit"] for e in entries if e.get("commit") and e.get("changed") == 0}   # parent와 답이 모두 같은 복제본
-    early = len(entries) < SWITCH * _total_rounds(archive)
-    k, top, per = (EARLY_K if early else LATE_K), [], {}
-    for s in sorted((s for s in scores if s not in clones), key=lambda s: -scores[s]):
-        b = branch_of(s, parents)
-        if early and per.get(b, 0) >= PER_BRANCH:
-            continue
-        top.append(s); per[b] = per.get(b, 0) + 1
-        if len(top) == k:
-            break
-    if not top:
-        return archive.best or archive.head()
+    cands = [s for s in scores if s not in clones] or list(scores)
     rng = random.Random(len(entries))   # 같은 기록 → 같은 선택 (재현용)
+    if len(entries) < SWITCH * _total_rounds(archive):   # W3 DGM
+        top = sorted((scores[s] for s in cands), reverse=True)[:CENTER_TOP]
+        center = sum(top) / len(top) / N_PROBLEMS
+        kids = dict.fromkeys(cands, 0)
+        for c, p in parents.items():
+            if p in kids and c in kids:
+                kids[p] += 1
+        w = [1 / (1 + math.exp(-LAMBDA * (scores[s] / N_PROBLEMS - center))) / (1 + kids[s]) for s in cands]
+        return rng.choices(cands, weights=w)[0]
+    top = sorted(cands, key=lambda s: -scores[s])[:ELITE_K]   # W7 elite
     return rng.choices(top, weights=[1 / r for r in range(1, len(top) + 1)])[0]
 
 
@@ -51,25 +57,36 @@ if __name__ == "__main__":   # python -m hooks.select_parent : 가짜 archive로
 
     d = Path(tempfile.mkdtemp())
     (d / "config.yaml").write_text("rounds: 10\n")
-    par = {"A1": "V0", "A2": "A1", "A3": "A2", "A4": "A3", "B1": "V0", "C1": "V0"}
-    sc = {"V0": 60, "A1": 70, "A2": 72, "A3": 74, "A4": 76, "B1": 65, "C1": 64}
-    mk = lambda n_logged: SimpleNamespace(root=d, state_file=d / "archive.json", state={"scores": sc, "parents": par}, best="A4", head=lambda: "V0")
+    par = {"A": "V0", "A2": "A", "A3": "A2", "B": "V0", "C": "V0"}
+    sc = {"V0": 69, "A": 73, "A2": 75, "A3": 77, "B": 72, "C": 60}
+    for a3_kids in range(3):   # A3에 자식을 달수록 DGM 초반에는 덜 뽑힌다
+        par.update({f"K{i}": "A3" for i in range(a3_kids)})
+    mk = lambda: SimpleNamespace(root=d, state_file=d / "archive.json", state={"scores": sc, "parents": par}, best="A3", head=lambda: "V0")
 
-    def pick(n_logged: int, trials: int = 3000) -> Counter:
+    def pick(start: int, trials: int) -> Counter:
         c = Counter()
         for i in range(trials):   # 같은 기록이면 같은 선택이므로 기록 길이를 바꿔 가며 분포를 본다
-            (d / "rounds.jsonl").write_text("".join(json.dumps({"round": j}) + "\n" for j in range(n_logged + i)))
-            c[select_parent(mk(n_logged))] += 1
+            (d / "rounds.jsonl").write_text("".join(json.dumps({"round": j}) + "\n" for j in range(start + i % 5)))
+            c[select_parent(mk())] += 1
         return c
 
-    early = pick(0, 6)   # 진행률 0: 6 round 모두 초반(0~5 < 7)
-    assert set(early) <= {"A4", "A3", "A2", "B1", "C1"} and "A1" not in early, early   # 같은 branch(A)는 최대 3개 → A1 빠짐
-    late = pick(7, 3000)  # 진행률 70% 이후: 상위 3개(A4·A3·A2)만
-    assert set(late) == {"A4", "A3", "A2"}, late
-    assert late["A4"] > late["A3"] > late["A2"], late                                          # 1/rank 비율
-    (d / "rounds.jsonl").write_text(json.dumps({"round": 0, "commit": "A4", "changed": 0}) + "\n")
-    assert select_parent(mk(1)) != "A4"                                                        # 복제본은 후보에서 뺌
+    ladder.LEVEL = 1
+    assert select_parent(mk()) == "A3"                                                    # L1: starter 기본 (champion)
+    ladder.LEVEL = 2
+    early = pick(0, 5)
+    assert set(early) <= set(sc) and len(set(early)) >= 2, early                           # 초반 DGM: 여러 버전에서 출발
+    late = pick(5, 5)
+    assert set(late) <= {"A3", "A2", "A"}, late                                           # 후반 elite: 상위 3개만
+    # DGM 비중: 같은 점수면 자식이 적은 쪽이 더 크다
+    w = lambda s, k: 1 / (1 + math.exp(-LAMBDA * (sc[s] / N_PROBLEMS - 0.75))) / (1 + k)
+    assert w("A3", 0) > w("A3", 2) and w("A3", 0) > w("C", 0)
+    (d / "rounds.jsonl").write_text(json.dumps({"round": 0, "commit": "A3", "changed": 0}) + "\n" * 1)
+    late2 = Counter()
+    for i in range(6, 11):
+        (d / "rounds.jsonl").write_text(json.dumps({"round": 0, "commit": "A3", "changed": 0}) + "\n" + "".join(json.dumps({"round": j}) + "\n" for j in range(i)))
+        late2[select_parent(mk())] += 1
+    assert "A3" not in late2, late2                                                       # 복제본은 후보에서 뺌
     assert select_parent(SimpleNamespace(root=d, state_file=d / "x.json", state={"scores": {}, "parents": {}}, best=None, head=lambda: "H")) == "H"
-    (d / "config.yaml").write_text("rounds: [")                                                 # 설정을 못 읽으면 20 round로 본다
-    assert _total_rounds(SimpleNamespace(root=d)) == 20
+    (d / "config.yaml").write_text("rounds: [")
+    assert _total_rounds(SimpleNamespace(root=d)) == 20                                   # 설정을 못 읽으면 20 round
     print("select_parent ok")
