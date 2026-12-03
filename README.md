@@ -386,3 +386,8 @@ def build_prompt(ctx):
 - 조건마다 대부분 1회만 실행했다.
 - 같은 설정을 3회 돌린 8주차 실행은 validation +5~+9, test 138.33~154.0으로 차이가 컸다. 3회 평균은 test 146.3이다. 표의 154.0은 그중 1회차 값이다.
 - 그래서 주차 사이의 1~3문제 차이는 method의 차이로 읽지 않는다.
+
+## 11. 라이선스
+
+- 코드와 문서: MIT ([LICENSE](LICENSE)).
+- `data/`: Spider에서 뽑은 데이터다. MIT가 아니라 Spider의 CC BY-SA 4.0을 따른다.
