@@ -1,5 +1,5 @@
 rounds: 20
-week: 7                  # 주차 번호. 매주 참가자가 바꾼다 (결과 표·meta 판정이 주차별로 묶인다)
+week: 8                  # 주차 번호. 매주 참가자가 바꾼다 (결과 표·meta 판정이 주차별로 묶인다)
 validation: data/validation.json
 fewshot_pool: data/fewshot_pool.json
 tables: data/tables.json
@@ -16,6 +16,6 @@ improver_max_tokens: 4096   # Improver LLM 출력 상한(진단·patch). 7B 정�
 editable_blocks: [prompt, code]    # Improver가 고칠 수 있는 SQL agent 블록
 evolve_files: [sql_agent/run.py]   # 블록이 들어 있는 파일
 log: logs/rounds.jsonl
-hook_changed: "7-fresh3: 빈 starter + MLEvolve 세 approach(2차와 같음) + 6주차 reachability(build_prompt 계약 안내, diagnose [Reachability], review_patch가 fix·MAX_ATTEMPTS만 바꾼 code patch 거부). select_parent = elite selection. methods/branch_memory.py" # 이번 주에 바꾼 hook 이름 (결과 표용)
+hook_changed: "8 사다리(LADDER=0~4): L1 W4 code 블록 + W6 reachability(build_prompt·diagnose·review_patch) / L2 W3 DGM→W7 elite 탐색 일정(select_parent) / L3 W7 시도 표·원인(build_prompt·after_eval) / L4 W4 SKILLS 국소 규칙 + trigger 검사(build_prompt·review_patch)" # 이번 주에 바꾼 hook 이름 (결과 표용)
 meta_contexts: 60        # make meta-eval이 만드는 서로 다른 상황 수
 meta_min_parents: 3      # 서로 다른 parent가 이보다 적으면 판정 보류
