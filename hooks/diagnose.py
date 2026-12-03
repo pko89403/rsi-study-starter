@@ -5,6 +5,7 @@
   평가자는 SQL과 그 실행 결과 앞 3행을 보고, SQL마다 질문 수만큼 Y/N 글자를 모두 적는다 (빈 목록이 기본 답이 되지 않게).
 - 질문은 실행은 되지만 결과가 틀린 SQL을 겨냥한다. 생성 지시가 바뀌면(QUESTIONS_SHA) 질문 파일을 다시 만든다.
 - 답 패턴이 거의 같은 질문은 한 묶음으로 센다 (6주차 세션 정리 질문 1).
+- DIAGNOSE_MODE=skillaxe면 4주차 SkillAxe compliance (7주차에 진단 방식별 비교용으로 되살림).
 - DIAGNOSE_MODE=holistic이면 대조군: 같은 오답과 같은 실행 결과를 "무엇이 틀렸나"로 통째로 한 번 묻는다 (세션 정리 질문 2).
   code round의 reachability 규칙(build_prompt·review_patch)은 두 조건에 똑같이 적용된다. 그래서 두 조건의 차이는 prompt round 진단에서만 생긴다.
 prompt round: Binary(또는 Holistic) + Trigger + Quality / code round: 실행 오류 집계 + Quality (LLM 0회)."""
@@ -32,7 +33,8 @@ N_CORRECT = 5        # 섞어서 묻는 맞힌 SQL 수
 DROP_AT = 2          # 맞힌 SQL에서 "아니오"가 이만큼 나온 질문은 진단에서 뺀다
 SAME = 0.9           # 두 질문의 답이 이 비율 이상 같으면 한 묶음 (SQL 20개 중 18개)
 TOP_Q = 3            # 진단에 적는 질문 묶음 수
-MODE = os.environ.get("DIAGNOSE_MODE", "binary")   # binary | holistic (대조군)
+MODE = os.environ.get("DIAGNOSE_MODE", "binary")   # binary | holistic (대조군) | skillaxe (4주차 compliance)
+LOW = 0.5            # skillaxe: a·g·f를 낮다고 볼 기준
 
 ROWS = 3            # 평가자에게 보여 줄 실행 결과 행 수
 
@@ -52,6 +54,17 @@ ANSWER_SYSTEM = """You check predicted SQL queries for a Text-to-SQL task. You g
 Answer every question for every query independently. For each query write one letter per question, in question order: Y = yes, N = no.
 Give a reason of at most 12 words for each N, with no quotes and no SQL in it.
 Return JSON only: {"answers": {"S1": {"v": "EXAMPLE", "why": {"Q3": "reason"}}}}. Include every query."""
+# 7주차: 4주차 SkillAxe compliance를 DIAGNOSE_MODE=skillaxe로 되살린다 (d8d92f1의 코드. 진단 방식별 비교용)
+RULES_SYSTEM = """Extract the actionable rules from this Text-to-SQL prompt block (SYSTEM_PROMPT and SKILLS).
+Return JSON only: {"rules": [{"id": "R1", "text": "<the rule>"}]}. Use at most 12 rules. If two rules conflict, keep both."""
+JUDGE_SYSTEM = """You judge whether a Text-to-SQL agent's failures come from its rules or from the agent ignoring them.
+You get the rules, the database schemas and wrong answers (database, question, predicted SQL, error). For each rule return:
+relevant = how many of the wrong answers the rule applies to,
+a = 0 to 1, how well the agent followed the rule on those answers,
+g = 0 to 1, how correct and usable the rule itself is,
+f = 0 to 1, how much the failures come from the rule (1) rather than from the agent ignoring a valid rule (0),
+note = one short sentence.
+Return JSON only: {"judgments": [{"id": "R1", "relevant": 0, "a": 1.0, "g": 1.0, "f": 0.0, "note": ""}]}."""
 HOLISTIC_SYSTEM = """You review wrong answers of a Text-to-SQL agent. You get database schemas and wrong answers
 (database, question, predicted SQL, and its first result rows or its error). Name the 3 most common failure types.
 For each, say how many answers it covers and give one example. Plain text, at most 8 lines."""
@@ -218,6 +231,33 @@ def holistic(ctx: RoundContext, wrong: list[dict], focus: str) -> str:
     return "[Holistic] " + text.strip()
 
 
+def _verdict(a: float, g: float, f: float) -> str:
+    if g < LOW:
+        return "rule is wrong or unclear: revise or remove"
+    if a >= LOW:
+        return "followed: do not blame this rule"
+    return "agent ignored a valid rule: keep it, state it more explicitly" if f < LOW else "the rule's guidance led to the failure: revise"
+
+
+def compliance(ctx: RoundContext, wrong: list[dict], focus: str) -> str:
+    """4주차 SkillAxe: 규칙을 한 번 뽑고 오답을 일괄 판정해, 규칙을 고칠지 유지할지 나눈다 (LLM 2회)."""
+    examples = "\n".join(f"DB: {ctx.problem(p['id'])['db_id']}\nQ: {ctx.problem(p['id'])['question']}\nSQL: {ctx.prediction(p['id'])}\nerror: {p['error']}" for p in wrong)
+    try:
+        rules = {r["id"]: r["text"] for r in _ask_json(ctx, RULES_SYSTEM, ctx.block)["rules"]}
+        if not rules:
+            return "[Compliance] No actionable rules found."
+        system = JUDGE_SYSTEM + (f"\nFocus: {focus}" if focus else "")
+        out = _ask_json(ctx, system, f"Rules:\n{json.dumps(rules)}\n\nSchemas:\n{_schemas(ctx, wrong)}\n\nWrong answers:\n{examples}")["judgments"]
+        lines = ["[Compliance]"]
+        for jd in out:
+            if jd["id"] in rules and int(jd["relevant"]) > 0:
+                lines.append(f"- {jd['id']} \"{rules[jd['id']]}\" (applies to {int(jd['relevant'])}): "
+                             f"{_verdict(float(jd['a']), float(jd['g']), float(jd['f']))}. {jd.get('note', '')}")
+    except (ValueError, KeyError, TypeError) as e:   # 진단 없이 round는 진행한다. 실패 사실은 brief 맨 앞에 남는다
+        return f"[Compliance] unavailable: {e!r}"
+    return "\n".join(lines) if len(lines) > 1 else "[Compliance] No rule applies to these wrong answers."
+
+
 def exec_errors(ctx: RoundContext) -> str:
     """실행 오류를 유형별로 센다 (LLM 없음). 이름이 다른 같은 오류를 묶으려고 두 번째 ':' 뒤(컬럼 이름 등)는 버린다."""
     errors = [p["error"] for p in ctx.before["per_problem"]
@@ -241,6 +281,8 @@ def diagnose(ctx: RoundContext) -> str:
         return "\n".join(reach + [exec_errors(ctx), quality(ctx)])
     if MODE == "holistic":
         first = holistic(ctx, wrong, k("diagnose_focus"))
+    elif MODE == "skillaxe":
+        first = compliance(ctx, wrong, k("diagnose_focus"))
     else:
         correct = [p for p in ctx.before["per_problem"] if p["correct"]]
         random.Random(ctx.seed + 1).shuffle(correct)
@@ -325,6 +367,18 @@ if __name__ == "__main__":   # python -m hooks.diagnose : 가짜 ctx로 확인 (
     out = diagnose(mk("prompt", block))
     assert len(calls) == 1 and out.startswith("[Holistic] joins are wrong (3)") and "[Trigger]" in out, out
     assert "result: rows: (1, 'x')" in users[0] and "result mismatch" not in users[0], users[0]   # binary와 같은 입력
+    MODE = "skillaxe"
+    calls.clear()
+
+    def fake_sa(msgs: list[dict], **kw) -> str:
+        calls.append(msgs[0]["content"])
+        if msgs[0]["content"] == RULES_SYSTEM:
+            return '{"rules": [{"id": "R1", "text": "use COUNT"}, {"id": "R2", "text": "bad"}]}'
+        return json.dumps({"judgments": [{"id": "R1", "relevant": 2, "a": 0.1, "g": 0.9, "f": 0.1, "note": "n"},
+                                         {"id": "R2", "relevant": 0, "a": 1, "g": 1, "f": 0}, {"id": "R9", "relevant": 3, "a": 0, "g": 0, "f": 1}]})
+    out = diagnose(mk("prompt", block, fake_sa))
+    assert len(calls) == 2 and out.startswith("[Compliance]\n- R1") and "keep it" in out and "R2" not in out and "R9" not in out, out
+    assert diagnose(mk("prompt", block, lambda m, **kw: "x")).startswith("[Compliance] unavailable"), "format error must not stop the round"
     assert "No SKILLS yet" in trigger(mk("prompt", 'SYSTEM_PROMPT = "x"'))
     assert "could not be read" in trigger(mk("prompt", "SKILLS = [make()]"))
     assert "unexpected shape" in trigger(mk("prompt", "SKILLS = [1]\nf(SKILLS)"))

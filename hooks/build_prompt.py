@@ -4,19 +4,22 @@ KNOBS: 이 hook에서 Improver가 조절해도 되는 파라미터(KNOBS) (이�
 참가자가 method를 넣을 때 그 method의 파라미터를 여기에 더하면, Improver가 make meta-propose로 값을 다듬는다.
 """
 from __future__ import annotations
-import ast, json, random
+import ast, json, os, random
 from pathlib import Path
 from loop.context import RoundContext
+from methods import branch_memory   # 7주차 MLEvolve intra-branch evolution
 
 KNOBS = {
     "n_wrong": ("int", 3, 20, 10),       # 보여 줄 틀린 문제 수
     "show_pool": ("int", 0, 20, 12),     # 보여 줄 few-shot pool 후보 수
     "guidance": ("str", 400, ""),        # patch 작성 지침 한두 문장
+    "k_recent": ("int", 0, 8, 5),        # 7주차: 같은 parent의 최근 시도를 몇 개 보여 줄지. 0이면 기본 loop의 "Recent rounds"
 }
 KNOB_DOCS = {   # Improver LLM이 읽는 파라미터 설명
     "n_wrong": "how many wrong validation examples (question, predicted SQL, error) the patch prompt shows",
     "show_pool": "how many few-shot pool candidates (id, db, question) the patch prompt lists for choosing FEWSHOT_IDS",
     "guidance": "an instruction sentence added to the patch prompt telling the patch writer how to write patches",
+    "k_recent": "how many recent attempts from the same parent version the patch prompt shows as a table (changed parts, answers changed, fixed/broken, result); 0 shows the plain recent log instead",
 }
 
 
@@ -158,13 +161,16 @@ def build_prompt(ctx: RoundContext) -> list[dict]:
         except SyntaxError:
             pass
     guidance = knob(ctx, "guidance")
+    # 짝 비교용으로 K_RECENT 환경 변수가 파라미터 값을 덮는다 (K_RECENT=0 make round = 기본 loop)
+    k_recent = int(os.environ.get("K_RECENT", knob(ctx, "k_recent")))
+    history = branch_memory.render(ctx, k_recent) if k_recent > 0 else f"Recent rounds:\n{log_txt or '(none)'}"
     user = (f"Validation score: {ctx.before['correct']}/{ctx.before['n']}\nDiagnosis: {ctx.diagnosis}\n\n"
             f"This round, patch block '{b}' (BLOCK: {b}).\n\n{contract}\n\n"
             + (f"Guidance: {guidance}\n\n" if guidance else "")
             + (f"Focus: fix only the {'SQL that fails to run' if target(ctx) == 'exec_error' else 'SQL that runs but returns the wrong result'} "
                "(examples below). Make the smallest change that fixes them; do not rewrite unrelated instructions, so correct answers stay correct.\n\n"
                if target(ctx) != "any" else "")
-            + f"{_pool_samples(ctx, knob(ctx, 'show_pool'))}\n\nWrong examples:\n{wrong_txt}\n\nRecent rounds:\n{log_txt or '(none)'}\n\n"
+            + f"{_pool_samples(ctx, knob(ctx, 'show_pool'))}\n\nWrong examples:\n{wrong_txt}\n\n{history}\n\n"
             + "".join(f"Other block '{o}' (read-only context, do not patch it):\n{src}\n\n" for o, src in (ctx.blocks or {}).items() if o != b)
             + f"Current block '{b}':\n<<<CURRENT_BLOCK {b}>>>\n{shown}\n<<<END_BLOCK>>>")
     return [{"role": "system", "content": ctx.prompt_text("patch.md")}, {"role": "user", "content": user}]

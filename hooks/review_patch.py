@@ -10,6 +10,7 @@ import ast
 from loop.context import RoundContext
 from loop.patch import Patch
 from hooks.build_prompt import aspect, route_always_end, split_block
+from methods.branch_memory import top_level_defs as _defs   # 7주차 branch memory와 같은 AST 비교
 
 # prompt 블록의 build_messages 결과의 system message에 발동한 rule을 붙인다
 APPLY = '''
@@ -43,22 +44,6 @@ def _valid(skills: object) -> bool:
 
 def _join(core: str, skills_line: str | None) -> str:
     return core if not skills_line else f"{core}\n\n{skills_line}\n{APPLY}"
-
-
-def _defs(src: str) -> dict[str, str]:
-    """최상위 정의 이름 -> AST 덤프. 줄 번호·주석은 덤프에 들어가지 않으므로 주석만 바꾼 patch는 같게 나온다."""
-    out = {}
-    for n in ast.parse(src).body:
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            key = n.name
-        elif isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
-            key = n.targets[0].id
-        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
-            key = n.target.id
-        else:
-            key = ast.dump(n)
-        out[key] = ast.dump(n)
-    return out
 
 
 def dead_code_patch(old: str, new: str) -> bool:
