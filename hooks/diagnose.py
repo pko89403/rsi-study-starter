@@ -21,7 +21,11 @@ def diagnose(ctx: RoundContext) -> str:
         return "no wrong answers"
     random.Random(ctx.seed).shuffle(wrong)
     wrong = wrong[: k("diagnose_n")]
+    # 7주차(6주차 reachability): 실행 오류를 고칠 fix()가 실행되지 않는 상태면 진단 맨 앞에 알린다 (LLM 없음)
+    from hooks.build_prompt import route_always_end
+    reach = "[Reachability] route always returns END, so fix() never runs: make route send failed SQL to fix.\n" \
+        if ctx.block_name == "code" and route_always_end(ctx.block) else ""
     user = "\n".join(f"Q: {ctx.problem(p['id'])['question']}\nSQL: {ctx.prediction(p['id'])}\nerror: {p['error']}" for p in wrong)
     system = ctx.prompt_text("diagnose.md") + (f"\nFocus: {k('diagnose_focus')}" if k("diagnose_focus") else "")
-    return ctx.llm([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                   role="improver", max_tokens=ctx.config.get("improver_max_tokens", 4096)).strip()
+    return reach + ctx.llm([{"role": "system", "content": system}, {"role": "user", "content": user}],
+                           role="improver", max_tokens=ctx.config.get("improver_max_tokens", 4096)).strip()
