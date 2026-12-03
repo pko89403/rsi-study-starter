@@ -54,9 +54,10 @@ def try_sql(db_id: str, sql: str, limit: int = 5, timeout: float = SQL_TIMEOUT) 
 SYSTEM_PROMPT = "You are a Text-to-SQL assistant for SQLite. Answer with one SQL query only, no explanation."
 FEWSHOT_IDS: list[str] = []   # data/fewshot_pool.json 의 id. 비어 있으면 few-shot 없음.
 
-
 def build_messages(question: str, schema: str, fewshot: list[dict]) -> list[dict]:
     msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
+    # Include the schema in the initial message for better context
+    msgs.append({"role": "system", "content": f"Database schema:\n{schema}"})
     for ex in fewshot:
         msgs.append({"role": "user", "content": f"Schema:\n{ex['schema']}\nQuestion: {ex['question']}"})
         msgs.append({"role": "assistant", "content": ex["sql"]})
