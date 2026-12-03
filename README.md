@@ -317,3 +317,54 @@ def build_prompt(ctx):
 - **round 하나가 몇 분씩 걸림**: Improver LLM이 같은 내용을 반복하다 `improver_max_tokens`까지 쓰는 경우다 (로컬 소형 모델에서 가끔).
   그 patch는 parse 실패로 거부된다. 상한을 올려도 결과는 같고 시간만 늘어난다.
 - **점수가 안 오름**: 위키 [결과 표](https://github.com/pko89403/rsi-study-starter/wiki/결과-표)의 "목표와 거부"를 본다. Improver LLM 교체는 평가 조건 3을 바꾸는 일이라 전원이 함께 정한다.
+
+## 10. 운영자 실험 기록 (3~8주차)
+
+운영자가 위 4의 절차대로 매주 발제 논문의 method를 hook에 넣어 돌린 결과다.
+"이 starter에서 무엇이 점수를 올리고 무엇이 올리지 못했는가"를 먼저 보고 싶을 때 읽는다.
+
+**결론부터**
+
+- 가장 높은 결과는 8주차의 validation 78, test 154.0이다. 아무것도 넣지 않은 v0는 validation 67~70, test 138~140이다 (위 1).
+- 오른 점수의 대부분은 patch 한 종류에서 나왔다. 실행 오류가 난 SQL을 `fix` 노드로 보내도록 `route`를 고치는 patch다 (위 2의 표).
+- 오답을 진단하는 방법을 바꾼 두 주(4·6주차)는 점수를 올리지 못했다.
+
+**주차별 결과**
+
+모두 gpt-4.1-nano다. "출발점"은 그 주 실험을 시작한 SQL agent다. test는 그 주가 끝났을 때의 champion을 3회 재서 평균한 값이다.
+
+| 주차 | 논문 | 넣은 것 | 출발점 | validation | test | 상세 |
+|---|---|---|---|---|---|---|
+| 3 | DGM | champion만 고치지 않고, 지금까지 만든 버전 전체에서 확률로 하나를 골라 고친다 (`select_parent`) | v0 | 69 → 74 | 144.33 | [#1](https://github.com/pko89403/rsi-study-starter/pull/1) |
+| 4 | SkillAxe | 오답을 규칙 준수·skill 발동 기준으로 진단하고, 질문 phrase별 규칙 목록(`SKILLS`)만 고치게 한다 (`diagnose`, `build_prompt`, `review_patch`) | 3주차 champion | 76 → 76 | 재지 않음 | [#2](https://github.com/pko89403/rsi-study-starter/pull/2) |
+| 6 | BinEval | 오답을 예/아니오 질문 여러 개로 진단한다 (`diagnose`) | 4주차와 같음 | 76 → 76 | 144.67 | [#3](https://github.com/pko89403/rsi-study-starter/pull/3) |
+| 7 | MLEvolve | 점수 상위 버전 중에서 고르고, 같은 버전에서 이미 시도한 patch와 그 결과를 Improver에게 보여 준다 (`select_parent`, `build_prompt`, `after_eval`) | v0 | 70 → 75 | 152.67 | [#5](https://github.com/pko89403/rsi-study-starter/pull/5) |
+| 8 | (자유 실험) | 3·4·6·7주차의 장치를 하나씩 더해 가며 각 단계의 점수를 비교한다 | v0 | 69 → 78 | 154.0 | [#6](https://github.com/pko89403/rsi-study-starter/pull/6) |
+
+- 각 PR은 기록용 draft다. main에 merge하지 않는다. 바꾼 코드, 실험별 실패, 비용은 PR 본문에 있다.
+- 4·6주차의 출발점 76점은 3주차 실행을 50 round까지 이어서 얻은 champion이다. 그래서 4·6주차의 숫자를 v0에서 시작한 3·7·8주차와 바로 비교하면 안 된다.
+- 3·7·8주차는 20 round, 4주차는 94 round, 6주차는 100 round를 돌렸다.
+- 5주차(R-Zero)는 기록 PR이 없다.
+
+**확인한 것**
+
+1. `route` patch가 나오려면 조건 두 가지가 필요했다.
+   - 조건 1: `code` 블록을 연다 (`editable_blocks: [prompt, code]`).
+   - 조건 2: Improver에게 "v0의 `route`는 늘 END로 가므로 `fix`는 실행되지 않는다"를 알려 준다.
+   - 근거: 8주차에서 prompt만 고치게 하면 20 round 동안 +0이었다. 두 조건을 넣으면 +6이었다.
+   - 조건 2가 없으면 Improver는 실행되지 않는 `fix`만 고쳤다 (7주차 2차 실행, code patch 9개 전부).
+2. 진단 내용을 바꿔도 Improver가 내는 patch는 달라지지 않았다.
+   - 6주차에서 진단을 전달한 round와 전달하지 않은 round의 patch 이유가 같았다.
+   - 4·6주차를 합쳐 194 round 동안 champion은 바뀌지 않았다.
+3. champion이 아닌 버전에서 시작하면 막힌 뒤에도 점수가 오를 수 있다. 다만 효율은 낮다.
+   - 3주차에서 첫 개선 뒤의 추가 개선 2건은 모두 champion이 아닌 버전에서 나왔다. champion에서 시작한 38번은 개선이 없었다.
+   - 시도당 개선 확률은 3.1%다. v0에서 시작할 때는 12.1%다.
+4. 같은 patch도 순서에 따라 채택되거나 거부된다.
+   - kernel은 순증이 2 이상이면 새로 맞힌 문제가 2개 이상의 DB에 걸쳐 있어야 채택한다 (위 3).
+   - 다른 patch가 먼저 일부 DB의 실행 오류를 고치면, 남은 실행 오류가 DB 하나(`music_1`)에 몰린다. 그 뒤에 온 `route` patch는 이 규칙에 걸려 거부된다 (6주차, 8주차 반복 실행).
+
+**읽을 때 주의할 것**
+
+- 조건마다 대부분 1회만 실행했다.
+- 같은 설정을 3회 돌린 8주차 실행은 validation +5~+9, test 138.33~154.0으로 차이가 컸다. 3회 평균은 test 146.3이다. 표의 154.0은 그중 1회차 값이다.
+- 그래서 주차 사이의 1~3문제 차이는 method의 차이로 읽지 않는다.
