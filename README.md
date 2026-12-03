@@ -1,5 +1,23 @@
 # Text-to-SQL starter (RSI 논문 스터디)
 
+> **English summary.** The rest of this README is in Korean.
+>
+> This repository is the starter kit for a 6-person paper study on recursive self-improvement (RSI). The task is Text-to-SQL on Spider (validation 100, test 200 problems, gpt-4.1-nano).
+>
+> - **SQL agent**: a LangGraph agent that writes SQL. It is the target of improvement.
+> - **Improver agent**: a loop that edits the SQL agent. It can change only the marked EVOLVE-BLOCKs.
+> - **Fixed kernel**: fixed scoring rules decide if a patch stays. The Improver agent cannot change them.
+>
+> Each week, a participant puts the method of one paper into one of 10 hooks, runs 20 rounds, and records the validation and test scores.
+>
+> **Operator results (weeks 3–8: DGM, SkillAxe, BinEval, MLEvolve).** The baseline test score is 138–140 / 200. The best run got 154.0.
+>
+> - Most of the gain came from one type of patch: it sends SQL that failed at execution to a retry node.
+> - Changes to the failure diagnosis (SkillAxe, BinEval) did not raise the score.
+> - The same configuration gave 138.33–154.0 in three runs. Thus small differences between weeks are not reliable.
+>
+> Details: [section 10](#10-운영자-실험-기록-38주차) and the linked draft PRs (in Korean).
+
 각자 두 가지를 가지고 시작한다.
 
 - **SQL agent**: 질문을 받아 SQL을 낸다. 개선 대상이다.
