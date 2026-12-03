@@ -51,9 +51,8 @@ def try_sql(db_id: str, sql: str, limit: int = 5, timeout: float = SQL_TIMEOUT) 
         return {"ok": False, "rows": [], "error": f"{type(e).__name__}: {e}"[:200]}
 
 # === EVOLVE-BLOCK-START: prompt ===
-SYSTEM_PROMPT = "You are a Text-to-SQL assistant for SQLite. Answer with one SQL query only, no explanation."
+SYSTEM_PROMPT = "You are a Text-to-SQL assistant for SQLite. Generate a correct SQL query for the given schema and question, using only the schema provided. Do not include explanations."
 FEWSHOT_IDS: list[str] = []   # data/fewshot_pool.json 의 id. 비어 있으면 few-shot 없음.
-
 
 def build_messages(question: str, schema: str, fewshot: list[dict]) -> list[dict]:
     msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -100,7 +99,8 @@ def fix(s: AgentState) -> dict:
 
 
 def route(s: AgentState) -> str:
-    """execute 뒤 어디로 갈지: "fix" 또는 END. v0: 항상 END."""
+    if s.get("result") and not s["result"].get("ok", True):
+        return "fix"
     return END
 # === EVOLVE-BLOCK-END ===
 
