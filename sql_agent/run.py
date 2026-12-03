@@ -100,7 +100,8 @@ def fix(s: AgentState) -> dict:
 
 
 def route(s: AgentState) -> str:
-    """execute 뒤 어디로 갈지: "fix" 또는 END. v0: 항상 END."""
+    if s.get("result", {}).get("ok") is False:
+        return "fix"
     return END
 # === EVOLVE-BLOCK-END ===
 
